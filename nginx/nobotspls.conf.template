@@ -1,0 +1,90 @@
+# Resolve client IP (prefer XFF from an upstream LB)
+map $http_x_forwarded_for $nbp_ip { default $remote_addr; }
+
+server {
+  listen 8081;
+
+  # DNS + timeouts for upstream HTTPS to nobotspls.com
+  resolver 1.1.1.1 8.8.8.8 ipv6=off valid=10m;
+  resolver_timeout 5s;
+  proxy_connect_timeout 3s;
+  proxy_send_timeout 3s;
+  proxy_read_timeout 3s;
+
+  # ---------- INTERNAL auth subrequest -> NoBotsPls (HTTPS) ----------
+  location = /_nobotspls_auth {
+    internal;
+
+    # No body to the probe
+    proxy_pass_request_body off;
+    proxy_set_header Content-Length "";
+
+    # TLS to upstream
+    proxy_ssl_server_name on;
+    proxy_ssl_name nobotspls.com;
+    proxy_ssl_protocols TLSv1.2 TLSv1.3;
+
+    # Host/SNI and accept JSON
+    proxy_set_header Host nobotspls.com;
+    proxy_set_header Accept "application/json";
+
+    # API key (env-injected; can be empty)
+    proxy_set_header X-API-Key $AFK_API_KEY;
+
+    # Send client signals as headers (avoid URL-encoding issues)
+    proxy_set_header User-Agent       $http_user_agent;
+    proxy_set_header Sec-CH-UA        $http_sec_ch_ua;
+    proxy_set_header Accept           $http_accept;
+    proxy_set_header Accept-Language  $http_accept_language;
+    proxy_set_header Accept-Encoding  $http_accept_encoding;
+    proxy_set_header X-Forwarded-For  $nbp_ip;
+
+    # Call probe (HTTPS)
+    proxy_pass https://nobotspls.com/probe;
+  }
+
+  # ---------- PROTECTED PATHS ----------
+  location ~ ^/(signup|checkout|api/) {
+    # ask the probe first
+    auth_request /_nobotspls_auth;
+
+    # explicit block from probe
+    error_page 401 403 = @deny;
+
+    # fail-open on hiccups (timeouts, 5xx, RL, etc.)
+    error_page 400 404 408 409 410 412 413 414 415 429 500 502 503 504 = @allow;
+
+    # normal upstream to your app
+    proxy_pass http://app:80;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Real-IP $remote_addr;
+  }
+
+  # ---------- FAIL-OPEN TARGET ----------
+  location @allow {
+    add_header X-Bot-Decision "allow";
+    proxy_pass http://app:80;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Real-IP $remote_addr;
+  }
+
+  # ---------- DENY TARGET ----------
+  location @deny {
+    add_header X-Bot-Decision "block" always;
+    return 403 "Blocked by NoBotsPls";
+  }
+
+  # ---------- EVERYTHING ELSE (unprotected) ----------
+  location / {
+    proxy_pass http://app:80;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Real-IP $remote_addr;
+  }
+}
+

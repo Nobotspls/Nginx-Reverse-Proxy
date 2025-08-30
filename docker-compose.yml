@@ -1,0 +1,31 @@
+version: "3.9"
+
+services:
+  reverse-proxy:
+    build:
+      context: ./nginx
+    container_name: nobotspls-nginx
+    environment:
+      - AFK_API_KEY=""
+      # Optional: override API base if self-hosting the scorer
+      - AFK_BASE="https://nobotspls.com"
+      - LISTEN_PORT="8081"
+    ports:
+      - "8081:8081"
+    depends_on:
+      - app
+    networks:
+      - edge
+
+  app:
+    image: nginxdemos/hello:latest   
+    container_name: demo-origin
+    expose:
+      - "80"
+    networks:
+      - edge
+
+networks:
+  edge:
+    driver: bridge
+
